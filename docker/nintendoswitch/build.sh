@@ -38,8 +38,8 @@ rm -rf utils.tar.gz src
 		"$LINUX_BUILD_DIR/arch/arm64/boot/dts/tegra210b01-vali.dtb" --id=0x56414C49 \
 		"$LINUX_BUILD_DIR/arch/arm64/boot/dts/tegra210b01-fric.dtb" --id=0x46524947
 
-# Copy pre-made config
-cp /vanilla/gui/res/switch/config.xml /install/switchroot/vanilla/data/
+# Copy default config
+cp /vanilla/gui/res/switch/config.xml /install/switchroot/vanilla/data/config.xml.default
 
 # Copy support files
 cp /vanilla/gui/res/switch/bl31.bin /install/switchroot/vanilla/

@@ -6,6 +6,11 @@ if [ "${1:-}" != "--dbus-session" ]; then
 fi
 shift
 
+# Initialize config if it doesn't exist (but don't overwrite existing user settings)
+if [ ! -e /.local/share/Vanilla/config.xml ]; then
+    cp /.local/share/Vanilla/config.xml.default /.local/share/Vanilla/config.xml
+fi
+
 # Buildroot doesn't allow us to have a ld.conf.so.d so force the LD_LIBRARY_PATH here
 export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/lib/aarch64-linux-gnu/tegra:/usr/lib/aarch64-linux-gnu/tegra-egl"
 export DISPLAY=:0
