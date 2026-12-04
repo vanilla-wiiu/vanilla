@@ -42,7 +42,10 @@
 
 #include <stdbool.h> // Required by wpa_supplicant_i.h and utils/common.h
 #include <utils/common.h>
+#include <utils/wpabuf.h>
+#include <common/ieee802_11_common.h>
 #include <wpa_supplicant_i.h>
+#include <wps/wps.h>
 
 static pthread_mutex_t running_mutex;
 static pthread_mutex_t main_loop_mutex;
@@ -1030,6 +1033,85 @@ ssize_t send_ping_to_client(struct sync_args *args)
     return sendto(args->skt, &cmd, sizeof(cmd.control_code), 0, (const struct sockaddr *) &args->client, sizeof(args->client));
 }
 
+static int has_console_pairing_ie(const char *hex, size_t hex_len)
+{
+    if (hex_len == 0 || hex_len % 2 != 0) {
+        goto fail;
+    }
+
+    size_t ie_len = hex_len / 2;
+    unsigned char *ies = malloc(ie_len);
+    if (!ies) {
+        goto fail;
+    }
+
+    if (hexstr2bin(hex, ies, ie_len) < 0) {
+        goto fail_and_free_ies;
+    }
+
+    // See if WPS IE is A4 C0 E1 F4, which is the Wii U WPS IE
+    struct wpabuf *wps = ieee802_11_vendor_ie_concat(ies, ie_len, 0xa4c0e1f4U);
+    free(ies);
+    if (!wps) {
+        goto fail;
+    }
+
+    int pairing = wps_is_selected_pin_registrar(wps);
+    wpabuf_free(wps);
+    return pairing;
+
+fail_and_free_ies:
+    free(ies);
+
+fail:
+    return 0;
+}
+
+static int is_console_pairing_bss(struct wpa_ctrl *ctrl, const char *bssid)
+{
+    char command[64];
+    snprintf(command, sizeof(command), "BSS %s MASK=%x", bssid, (unsigned int) (WPA_BSS_MASK_IE | WPA_BSS_MASK_BEACON_IE));
+
+    char reply[16384];
+    size_t reply_len = sizeof(reply) - 1;
+    int status = wpa_ctrl_command(ctrl, command, reply, &reply_len);
+    if (status < 0) {
+        nlprint("FAILED TO READ PAIRING IES FOR %s (%i)", bssid, status);
+        return -1;
+    }
+    if (reply_len == sizeof(reply) - 1) {
+        return 0;
+    }
+    reply[reply_len] = '\0';
+
+    // Default IE may have come from probe response, check the beacon set too
+    // so discovery also works when only passive scanning is possible
+    const char *line = reply;
+    while (*line) {
+        size_t line_len = strcspn(line, "\n");
+
+        size_t prefix_len = 0;
+
+        if (line_len >= 3 && !memcmp(line, "ie=", 3)) {
+            prefix_len = 3;
+        } else if (line_len >= 10 && !memcmp(line, "beacon_ie=", 10)) {
+            prefix_len = 10;
+        }
+
+        if (prefix_len && has_console_pairing_ie(line + prefix_len, line_len - prefix_len)) {
+            return 1;
+        }
+
+        line += line_len;
+
+        if (*line == '\n') {
+            line++;
+        }
+    }
+
+    return 0;
+}
+
 static int wait_for_scan_results_event(struct sync_args *args)
 {
     static const int poll_interval_us = 100000;
@@ -1143,19 +1225,37 @@ void *sync_with_console_internal(void *data)
             buf[buf_len - 1] = '\0';
         }
 
-        const char *line = strtok(buf, "\n");
-        while (line) {
+        char *scan_position;
+        for (const char *line = strtok_r(buf, "\n", &scan_position); line;
+             line = strtok_r(NULL, "\n", &scan_position)) {
             if (is_interrupted()) goto exit_loop;
 
-            // "9c:e6:35:" is a reserved Nintendo prefix, so there's a good chance
-            // it's what we're looking for, even if we don't get the SSID which
-            // sometimes happens
-            if (strstr(line, "9c:e6:35:") || (strstr(line, "WiiU") && strstr(line, "_STA1"))) {
-                nlprint("FOUND WII U CANDIDATE, ATTEMPTING SYNC");
+            unsigned char address[6];
+            if (strlen(line) < 18 || line[17] != '\t'
+                || hwaddr_aton(line, address) < 0) {
+                continue;
+            }
 
-                // Make copy of bssid for later
-                strncpy(bssid, line, sizeof(bssid));
-                bssid[17] = '\0';
+            // SCAN_RESULTS fields are BSSID, frequency, signal, flags, SSID.
+            const char *ssid = line;
+            for (int field = 0; field < 4 && ssid; field++) {
+                ssid = strchr(ssid, '\t');
+                if (ssid) ssid++;
+            }
+            if (!ssid) {
+                continue;
+            }
+
+            memcpy(bssid, line, sizeof(bssid) - 1);
+            bssid[sizeof(bssid) - 1] = '\0';
+
+            int pairing = is_console_pairing_bss(args->ctrl, bssid);
+            if (pairing < 0) {
+                break;
+            }
+
+            if (pairing) {
+                nlprint("FOUND WII U CANDIDATE %s, ATTEMPTING SYNC", bssid);
 
                 char wps_buf[100];
                 snprintf(wps_buf, sizeof(wps_buf), "WPS_PIN %.*s %04d5678", 17, bssid, args->code);
@@ -1281,7 +1381,6 @@ void *sync_with_console_internal(void *data)
 
                 break;
             }
-            line = strtok(NULL, "\n");
         }
     }
 
