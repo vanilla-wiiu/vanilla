@@ -93,6 +93,7 @@ typedef enum {
     VPI_LANG_BAD_INTERFACE,
     VPI_LANG_VOLUME_DOWN,
     VPI_LANG_VOLUME_UP,
+    VPI_LANG_REG_DOM,
 
     __VPI_LANG_T_COUNT
 } vpi_lang_t;

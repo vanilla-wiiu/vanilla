@@ -32,11 +32,6 @@ void setup()
     wifi_diagnostics::begin();
 #endif
 
-    // TODO: Make this region specific for legal reasons
-    if (wifi_set_country(RTW_COUNTRY_US) != RTW_SUCCESS) {
-        Serial.println("Failed to set Wi-Fi country");
-    }
-
     if (wifi_set_autoreconnect(RTW_AUTORECONNECT_FINITE) != RTW_SUCCESS) {
         Serial.println("Failed to configure Wi-Fi autoreconnect");
     }

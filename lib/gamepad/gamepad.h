@@ -15,7 +15,7 @@ typedef uint16_t in_port_t;
 
 #include "vanilla.h"
 
-#include "../pipe/ports.h"
+#include "../../pipe/def.h"
 
 struct wpa_ctrl;
 

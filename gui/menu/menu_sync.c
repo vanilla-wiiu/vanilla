@@ -40,6 +40,8 @@ static const char *suit_icons_white[4] = {
     "club_white.svg",
 };
 
+static int vpi_wrong_reg_dom = 0;
+
 #define DOT_COUNT 9
 static int dots[DOT_COUNT];
 
@@ -81,12 +83,23 @@ void sync_animation_step(vui_context_t *ctx, int64_t time, void *userdata)
     while (vanilla_poll_event(&event)) {
         if (event.type == VANILLA_EVENT_ERROR) {
             int err = * (int *) event.data;
-
-            // Transition to error screen showing error code
-            vui_transition_fade_layer_out(ctx, sync_fglayer, vpi_sync_show_error, (void *) (intptr_t) err);
-
             vanilla_free_event(&event);
-            vanilla_stop();
+
+            if (err == VANILLA_ERR_REG_DOMAIN) {
+                if (!vpi_wrong_reg_dom) {
+                    int sw, sh;
+                    vui_get_screen_size(ctx, &sw, &sh);
+
+                    vui_label_create(ctx, sw / 10, sh / 2, sw * 4 / 5, sh, lang(VPI_LANG_REG_DOM), vui_color_create(0.5f, 0.5f, 0.5f, 1.0f), VUI_FONT_SIZE_SMALL, sync_fglayer);
+
+                    vpi_wrong_reg_dom = 1;
+                }
+            } else {
+                // Transition to error screen showing error code
+                vui_transition_fade_layer_out(ctx, sync_fglayer, vpi_sync_show_error, (void *) (intptr_t) err);
+
+                vanilla_stop();
+            }
         } else if (event.type == VANILLA_EVENT_SYNC) {
             vanilla_sync_event_t *sync = (vanilla_sync_event_t *) event.data;
 
@@ -163,6 +176,7 @@ void start_syncing(vui_context_t *vui, void *v)
 
     vui_button_create(vui, bkg_rect.x + bkg_rect.w/2 - BTN_SZ*3/2, bkg_rect.y + bkg_rect.h * 3 / 4, BTN_SZ*3, BTN_SZ, lang(VPI_LANG_CANCEL_BTN), 0, VUI_BUTTON_STYLE_BUTTON, sync_fglayer, cancel_sync, 0);
 
+    vanilla_set_region(vpi_config.region);
     int ret = vanilla_sync(code, vpi_config.server_address);
     if (ret == VANILLA_SUCCESS) {
         vui_transition_fade_layer_in(vui, sync_fglayer, 0, 0);
@@ -237,6 +251,8 @@ void vpi_menu_sync_start(vui_context_t *vui, void *d)
 {
     // Clears all extra layers
     vui_reset(vui);
+
+    vpi_wrong_reg_dom = 0;
 
     for (int i = 0; i < SYNC_BTN_COUNT; i++) {
         sync_entry_images[i] = -1;

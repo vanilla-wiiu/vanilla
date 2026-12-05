@@ -1,5 +1,7 @@
 #include "vanilla_pipe.h"
 
+#include <Arduino.h>
+
 extern "C" {
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -29,7 +31,7 @@ extern struct netif xnetif[];
 #include "src/diagnostics/debug_log.h"
 #include "ethernet_definitions.h"
 #include "udp_relay.h"
-#include "vanilla_pipe_def.h"
+#include <vanilla_pipe_protocol.h>
 
 namespace vanilla_pipe {
 
@@ -249,7 +251,7 @@ static void deliver_completion(void *context)
         (session_state != SessionState::CONNECTING && session_state != SessionState::SYNCING)) {
         return;
     }
-    
+
     if (session_state == SessionState::SYNCING && result.reply.control_code == VANILLA_PIPE_CC_SYNC_SUCCESS) {
         session_state = SessionState::SYNCED;
     } else if (session_state == SessionState::CONNECTING && result.reply.control_code == VANILLA_PIPE_CC_CONNECTED) {
@@ -289,7 +291,7 @@ static bool read_command(const struct pbuf *packet, vanilla_pipe_command_t &comm
 
     uint8_t code = 0;
 
-    if (pbuf_copy_partial(packet, &code, sizeof(code), 0) != sizeof(code)) { 
+    if (pbuf_copy_partial(packet, &code, sizeof(code), 0) != sizeof(code)) {
         return false;
     }
 
@@ -335,7 +337,8 @@ static bool same_session_request(const vanilla_pipe_command_t &command)
 
     switch (command.control_code) {
     case VANILLA_PIPE_CC_SYNC:
-        return command.sync.code == session_command.sync.code;
+        return command.sync.code == session_command.sync.code &&
+               command.sync.region == session_command.sync.region;
     case VANILLA_PIPE_CC_CONNECT:
         return !memcmp(&command.connection, &session_command.connection, sizeof(command.connection));
     default:
@@ -577,7 +580,7 @@ static bool read_pairing_scan(const uint8_t *data, size_t length, PairingTarget 
 
     while (offset < length) {
         const size_t record_length = data[offset];
-        
+
         if (!record_length) {
             break;
         }
@@ -727,34 +730,64 @@ static bool sync_with_console(uint16_t code, vanilla_connection_t &connection, u
     return read_pairing_profile(wps_profile_ssid, wps_profile_password, connection);
 }
 
+static int set_wifi_region(uint8_t region)
+{
+    rtw_country_code_t country;
+    switch (region) {
+    case VANILLA_REGION_AMERICA:
+        country = RTW_COUNTRY_US;
+        break;
+    case VANILLA_REGION_EUROPE:
+    case VANILLA_REGION_JAPAN:
+        // Both EU and JP gamepads use the EU reg dom
+        country = RTW_COUNTRY_EU;
+        break;
+    default:
+        return VANILLA_ERR_INVALID_ARGUMENT;
+    }
+
+    if (wifi_set_country(country) != RTW_SUCCESS) {
+        Serial.println("Failed to set Wi-Fi country");
+        return VANILLA_ERR_GENERIC;
+    }
+
+    return VANILLA_SUCCESS;
+}
+
 static WorkResult execute_work(const WorkItem &work)
 {
     WorkResult result = {};
     result.destination = work.destination;
     result.generation = work.generation;
 
+    int status = VANILLA_ERR_UNKNOWN_COMMAND;
     switch (work.command.control_code) {
     case VANILLA_PIPE_CC_SYNC:
+        status = set_wifi_region(work.command.sync.region);
+        if (status != VANILLA_SUCCESS) {
+            break;
+        }
         if (sync_with_console(lwip_ntohs(work.command.sync.code), result.reply.connection, work.generation)) {
             result.reply.control_code = VANILLA_PIPE_CC_SYNC_SUCCESS;
+            result.reply.connection.region = work.command.sync.region;
             result.length = sizeof(result.reply.control_code) + sizeof(result.reply.connection);
-        } else {
-            result.reply.control_code = VANILLA_PIPE_CC_STATUS;
-            result.reply.status.status = lwip_htonl(VANILLA_ERR_GENERIC);
-            result.length = sizeof(result.reply.control_code) + sizeof(result.reply.status);
+            return result;
         }
+        status = VANILLA_ERR_GENERIC;
         break;
     case VANILLA_PIPE_CC_CONNECT:
+        status = set_wifi_region(work.command.connection.region);
+        if (status != VANILLA_SUCCESS) {
+            break;
+        }
         result.reply.control_code = connect_to_console(work.command.connection) ? VANILLA_PIPE_CC_CONNECTED : VANILLA_PIPE_CC_DISCONNECTED;
         result.length = sizeof(result.reply.control_code);
-        break;
-    default:
-        result.reply.control_code = VANILLA_PIPE_CC_STATUS;
-        result.reply.status.status = lwip_htonl(VANILLA_ERR_UNKNOWN_COMMAND);
-        result.length = sizeof(result.reply.control_code) + sizeof(result.reply.status);
-        break;
+        return result;
     }
 
+    result.reply.control_code = VANILLA_PIPE_CC_STATUS;
+    result.reply.status.status = lwip_htonl(status);
+    result.length = sizeof(result.reply.control_code) + sizeof(result.reply.status);
     return result;
 }
 

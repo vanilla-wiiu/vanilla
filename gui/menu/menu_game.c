@@ -77,6 +77,10 @@ static _Atomic int vpi_game_queued_error = VANILLA_SUCCESS;
 static struct timeval connected_time;
 static int waiting_for_first_packet = 0;
 
+static int warn_reg_dom = 0;
+static _Atomic int pending_warn_reg_dom = 0;
+static int fglayer;
+
 void vpi_menu_game_exit(vui_context_t *vui, void *v)
 {
     if (vpi_config.autoconnect == -1) {
@@ -1080,7 +1084,9 @@ void *vpi_event_loop(void *arg)
     while (vpi_game_queued_error != VANILLA_ERR_SHUTDOWN && vanilla_wait_event(&event)) {
         int stop = 0;
 
-        waiting_for_first_packet = 0;
+        if (event.type != VANILLA_EVENT_ERROR) {
+            waiting_for_first_packet = 0;
+        }
 
         switch (event.type) {
         case VANILLA_EVENT_VIDEO:
@@ -1143,6 +1149,7 @@ void *vpi_event_loop(void *arg)
         case VANILLA_EVENT_ERROR:
         {
             int backend_err = *(int *)event.data;
+            int update_queued_error = 1;
 
             if (backend_err == VANILLA_ERR_CONNECTED) {
                 // Record connection time and that we're waiting for the first
@@ -1151,9 +1158,14 @@ void *vpi_event_loop(void *arg)
                 waiting_for_first_packet = 1;
                 gettimeofday(&connected_time, 0);
                 backend_err = VANILLA_SUCCESS;
+            } else if (backend_err == VANILLA_ERR_REG_DOMAIN) {
+                pending_warn_reg_dom = 1;
+                update_queued_error = 0;
             }
 
-            vpi_game_queued_error = backend_err;
+            if (update_queued_error) {
+                vpi_game_queued_error = backend_err;
+            }
             break;
         }
 		case VANILLA_EVENT_MIC:
@@ -1201,6 +1213,15 @@ void vpi_display_update(vui_context_t *vui, int64_t time, void *v)
         }
     }
 
+    if (atomic_exchange(&pending_warn_reg_dom, 0)) {
+        if (!warn_reg_dom) {
+            int sw, sh;
+            vui_get_screen_size(vui, &sw, &sh);
+            vui_label_create(vui, 0, sh * 3 / 4, sw, sh, lang(VPI_LANG_REG_DOM), vui_color_create(0.5f, 0.5f, 0.5f, 1.0f), VUI_FONT_SIZE_SMALL, fglayer);
+            warn_reg_dom = 1;
+        }
+    }
+
     switch ((int)vpi_game_queued_error) {
     case VANILLA_SUCCESS:
         // All good, do nothing
@@ -1238,6 +1259,8 @@ void vpi_menu_game_start(vui_context_t *vui, void *v)
 
     // Set initial values
     vanilla_set_region(vpi_config.region);
+    warn_reg_dom = 0;
+    pending_warn_reg_dom = 0;
 
     vpi_console_entry_t *entry = vpi_config.connected_console_entries + console;
     int r = vanilla_start(vpi_config.server_address, entry->bssid, entry->psk);
@@ -1247,7 +1270,7 @@ void vpi_menu_game_start(vui_context_t *vui, void *v)
         char buf[100];
         snprintf(buf, sizeof(buf), lang(VPI_LANG_CONNECTING_TO), entry->name);
 
-        int fglayer = vui_layer_create(vui);
+        fglayer = vui_layer_create(vui);
 
         int scrw, scrh;
         vui_get_screen_size(vui, &scrw, &scrh);

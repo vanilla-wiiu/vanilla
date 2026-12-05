@@ -13,7 +13,7 @@ extern "C" {
 
 #include "src/diagnostics/debug_log.h"
 #include "ethernet_backend.h"
-#include "vanilla_ports.h"
+#include <vanilla_pipe_protocol.h>
 
 namespace udp_relay {
 

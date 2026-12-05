@@ -205,6 +205,7 @@ enum MethodIDPeripheral
 
 void *listen_command(void *x);
 
+int get_region();
 void set_region(int region);
 
 CmdHeader create_ack_packet(CmdHeader *pkt);

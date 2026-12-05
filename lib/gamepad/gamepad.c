@@ -15,7 +15,6 @@
 #include "input.h"
 #include "video.h"
 
-#include "../pipe/def.h"
 #include "util.h"
 
 static uint32_t SERVER_ADDRESS = 0;
@@ -236,6 +235,7 @@ void sync_internal(thread_data_t *data)
     vanilla_pipe_command_t cmd;
     cmd.control_code = VANILLA_PIPE_CC_SYNC;
     cmd.sync.code = htons(code);
+    cmd.sync.region = get_region();
 
     int skt = -1;
 
@@ -247,26 +247,36 @@ void sync_internal(thread_data_t *data)
         // Wait for sync result from pipe
         vanilla_pipe_command_t recv_cmd;
         syncdata.status = VANILLA_ERR_PIPE_UNRESPONSIVE;
-        for (int retries = 0; retries < MAX_PIPE_RETRY; retries++) {
+        for (int retries = 0; !is_interrupted() && retries < MAX_PIPE_RETRY; retries++) {
             ssize_t read_size = recv(skt, (char *) &recv_cmd, sizeof(recv_cmd), 0);
+            if (read_size <= 0) {
+                continue;
+            }
 
-            if (recv_cmd.control_code == VANILLA_PIPE_CC_STATUS) {
-                syncdata.status = (int32_t) ntohl(recv_cmd.status.status);
-                break;
-            } else if (recv_cmd.control_code == VANILLA_PIPE_CC_SYNC_SUCCESS) {
+            if (recv_cmd.control_code == VANILLA_PIPE_CC_STATUS &&
+                (size_t) read_size == sizeof(recv_cmd.control_code) + sizeof(recv_cmd.status)) {
+                int status = (int32_t) ntohl(recv_cmd.status.status);
+
+                if (status == VANILLA_ERR_REG_DOMAIN) {
+                    push_event(data->event_loop, VANILLA_EVENT_ERROR, &status, sizeof(status));
+                } else if (status != VANILLA_SUCCESS) {
+                    syncdata.status = status;
+                    break;
+                }
+            } else if (recv_cmd.control_code == VANILLA_PIPE_CC_SYNC_SUCCESS &&
+                       (size_t) read_size == sizeof(recv_cmd.control_code) + sizeof(recv_cmd.connection)) {
                 syncdata.status = VANILLA_SUCCESS;
-                syncdata.data.bssid = recv_cmd.connection.bssid;
-                syncdata.data.psk = recv_cmd.connection.psk;
+                syncdata.data = recv_cmd.connection;
                 break;
             } else if (recv_cmd.control_code == VANILLA_PIPE_CC_PING) {
                 // Pipe is still responsive but hasn't found anything yet
                 retries = -1;
             }
+        }
 
-            if (is_interrupted()) {
-                send_unbind_cc(skt);
-                break;
-            }
+        if (is_interrupted()) {
+            send_unbind_cc(skt);
+            goto exit_pipe;
         }
     }
 
@@ -326,6 +336,10 @@ void connect_as_gamepad_internal(thread_data_t *data)
 
     cmd.connection.bssid = data->bssid;
     cmd.connection.psk = data->psk;
+    cmd.connection.region = get_region();
+
+    const ssize_t code_size = sizeof(cmd.control_code);
+    const ssize_t status_size = code_size + sizeof(cmd.status);
 
     // Connect to backend pipe
     ret = connect_to_backend(&pipe_cc_skt, &cmd, sizeof(cmd.control_code) + sizeof(cmd.connection));
@@ -351,14 +365,20 @@ void connect_as_gamepad_internal(thread_data_t *data)
                     ret = VANILLA_ERR_PIPE_UNRESPONSIVE;
                     break;
                 }
-            } else if (connected_state.control_code == VANILLA_PIPE_CC_CONNECTED) {
+            } else if (read_size == code_size && connected_state.control_code == VANILLA_PIPE_CC_CONNECTED) {
                 ret = VANILLA_SUCCESS;
                 sleep(1);
                 break;
-            } else if (connected_state.control_code == VANILLA_PIPE_CC_STATUS) {
-                // This can't be good...
-                ret = (int32_t) ntohl(connected_state.status.status);
-                break;
+            } else if (read_size == status_size && connected_state.control_code == VANILLA_PIPE_CC_STATUS) {
+                int status = (int32_t) ntohl(connected_state.status.status);
+
+                if (status == VANILLA_ERR_REG_DOMAIN) {
+                    push_event(data->event_loop, VANILLA_EVENT_ERROR, &status, sizeof(status));
+                } else {
+                    // This can't be good...
+                    ret = status;
+                    break;
+                }
             }
 
             vanilla_log("STILL WAITING FOR CONNECTED STATE");
@@ -406,6 +426,11 @@ void connect_as_gamepad_internal(thread_data_t *data)
             vanilla_pipe_command_t pipe_state;
             ssize_t read_size = recv(pipe_cc_skt, (char *) &pipe_state, sizeof(pipe_state), 0);
             if (read_size > 0) {
+                ssize_t expected_size = pipe_state.control_code == VANILLA_PIPE_CC_STATUS ? status_size : code_size;
+                if (read_size != expected_size) {
+                    continue;
+                }
+
                 switch (pipe_state.control_code) {
                 case VANILLA_PIPE_CC_DISCONNECTED:
                     cnn = VANILLA_ERR_DISCONNECTED;

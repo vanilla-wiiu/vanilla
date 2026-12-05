@@ -10,7 +10,7 @@ extern "C" {
 #include <stdint.h>
 
 #define VANILLA_SUCCESS                  0
-// #define VANILLA_ERR_GENERIC             -1
+#define VANILLA_ERR_GENERIC             -1
 #define VANILLA_ERR_UNKNOWN_COMMAND     -2
 #define VANILLA_ERR_INVALID_ARGUMENT    -3
 #define VANILLA_ERR_PIPE_UNRESPONSIVE   -4
@@ -24,6 +24,7 @@ extern "C" {
 #define VANILLA_ERR_FILESYSTEM          -12
 #define VANILLA_ERR_INTERRUPTED         -13
 #define VANILLA_ERR_FIREWALL            -14
+#define VANILLA_ERR_REG_DOMAIN          -15
 
 // Pipe-specific errors
 #define VANILLA_ERR_WPA_SUPPLICANT_INIT -200
@@ -131,6 +132,7 @@ typedef struct { unsigned char psk[32]; } vanilla_psk_t;
 typedef struct {
     vanilla_bssid_t bssid;
     vanilla_psk_t psk;
+    uint8_t region;
 } vanilla_connection_t;
 typedef struct {
     int status;

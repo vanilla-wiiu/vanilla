@@ -29,7 +29,6 @@
 #include <wpa_ctrl.h>
 
 #include "../def.h"
-#include "../ports.h"
 #include "dhcp/dhcp.h"
 #include "util.h"
 #include "vanilla.h"
@@ -73,6 +72,7 @@ struct sync_args {
     int local;
     int skt;
     struct sockaddr_in client;
+    int region;
 };
 
 struct relay_info {
@@ -394,10 +394,8 @@ void set_signals()
 	sigaction(SIGTERM, &sa, NULL);
 }
 
-void *wpa_setup_environment(void *data)
+static void *wpa_setup_environment(struct sync_args *args)
 {
-    struct sync_args *args = (struct sync_args *) data;
-
     // Detect invalid interface
     if (if_nametoindex(args->wireless_interface) == 0) {
         int err = errno;
@@ -460,6 +458,24 @@ void *wpa_setup_environment(void *data)
             goto die_and_kill;
         }
     } // If no capability data, do nothing; might be benign
+
+    // If the console region has been set to the US, check if our Wi-Fi
+    // regulatory domain is in the US or not. If not, the Wii U may be
+    // broadcasting on channels we are not allowed to see. If so, we should warn
+    // the user so they can rectify it (I considered automatically setting it,
+    // but that's probably not a good idea as the reg dom is set kernel-wide and
+    // might be detrimental to users' setups if done without their knowledge).
+    char country[3] = {0};
+    if (args->region == VANILLA_REGION_AMERICA
+        && wpa_s->driver->get_country
+        && wpa_s->driver->get_country(wpa_s->drv_priv, country) == 0
+        && country[0] && country[1] && strcmp(country, "US") != 0) {
+        vanilla_pipe_command_t cmd;
+        cmd.control_code = VANILLA_PIPE_CC_STATUS;
+        cmd.status.status = htonl(VANILLA_ERR_REG_DOMAIN);
+        sendto(args->skt, &cmd, sizeof(cmd.control_code) + sizeof(cmd.status), 0,
+               (const struct sockaddr *) &args->client, sizeof(args->client));
+    }
 
     if (pthread_create(&wpa_thread, NULL, start_wpa, wpa) != 0) {
         nlprint("FAILED TO START WPA SUPPLICANT THREAD");
@@ -1336,6 +1352,7 @@ void *sync_with_console_internal(void *data)
                 if (cred_received) {
                     vanilla_pipe_command_t cmd;
                     cmd.control_code = VANILLA_PIPE_CC_SYNC_SUCCESS;
+                    cmd.connection.region = args->region;
 
                     // Tell wpa_supplicant to save config (this seems to be the only way to retrieve the PSK)
                     actual_buf_len = buf_len;
@@ -1372,8 +1389,8 @@ void *sync_with_console_internal(void *data)
 
                         ret = VANILLA_SUCCESS;
                     } else {
-                        // TODO: Return error to the frontend
                         nlprint("FAILED TO OPEN INPUT CONFIG FILE TO RETRIEVE PSK");
+                        ret = VANILLA_ERR_FILESYSTEM;
                     }
 
                     goto exit_loop;
@@ -1671,13 +1688,17 @@ void pipe_listen(int local, const char *wireless_interface, const char *log_file
         pthread_mutex_unlock(&main_loop_mutex);
 
         socklen_t addr_size = sizeof(addr);
-        ssize_t r = recvfrom(skt, &cmd, sizeof(cmd), 0, (struct sockaddr *) &addr, &addr_size);
+        ssize_t r = recvfrom(skt, &cmd, sizeof(cmd), MSG_TRUNC, (struct sockaddr *) &addr, &addr_size);
         // ssize_t r = read(skt, &cmd, sizeof(cmd));
         if (r <= 0) {
             goto repeat_loop;
         }
 
         if (cmd.control_code == VANILLA_PIPE_CC_SYNC || cmd.control_code == VANILLA_PIPE_CC_CONNECT) {
+            size_t payload_size = cmd.control_code == VANILLA_PIPE_CC_SYNC ? sizeof(cmd.sync) : sizeof(cmd.connection);
+            if ((size_t) r != sizeof(cmd.control_code) + payload_size)
+                goto repeat_loop;
+
             if (pthread_mutex_trylock(&action_mutex) == 0) {
                 struct sync_args *args = malloc(sizeof(struct sync_args));
                 args->wireless_interface = wireless_interface;
@@ -1688,10 +1709,12 @@ void pipe_listen(int local, const char *wireless_interface, const char *log_file
                 if (cmd.control_code == VANILLA_PIPE_CC_SYNC) {
                     args->code = ntohs(cmd.sync.code);
                     args->start_routine = vanilla_sync_with_console;
+                    args->region = cmd.sync.region;
                 } else {
                     memcpy(args->bssid, cmd.connection.bssid.bssid, sizeof(cmd.connection.bssid.bssid));
                     memcpy(args->psk, cmd.connection.psk.psk, sizeof(cmd.connection.psk.psk));
                     args->start_routine = vanilla_connect_to_console;
+                    args->region = cmd.connection.region;
                 }
 
                 // Acknowledge
