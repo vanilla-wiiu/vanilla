@@ -90,7 +90,7 @@ void sync_animation_step(vui_context_t *ctx, int64_t time, void *userdata)
                     int sw, sh;
                     vui_get_screen_size(ctx, &sw, &sh);
 
-                    vui_label_create(ctx, sw / 10, sh / 2, sw * 4 / 5, sh, lang(VPI_LANG_REG_DOM), vui_color_create(0.5f, 0.5f, 0.5f, 1.0f), VUI_FONT_SIZE_SMALL, sync_fglayer);
+                    vui_label_create(ctx, sw / 10, sh * 13 / 24, sw * 4 / 5, sh, lang(VPI_LANG_REG_DOM), vui_color_create(0.5f, 0.5f, 0.5f, 1.0f), VUI_FONT_SIZE_TINY, sync_fglayer);
 
                     vpi_wrong_reg_dom = 1;
                 }

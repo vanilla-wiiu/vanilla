@@ -1217,7 +1217,7 @@ void vpi_display_update(vui_context_t *vui, int64_t time, void *v)
         if (!warn_reg_dom) {
             int sw, sh;
             vui_get_screen_size(vui, &sw, &sh);
-            vui_label_create(vui, 0, sh * 3 / 4, sw, sh, lang(VPI_LANG_REG_DOM), vui_color_create(0.5f, 0.5f, 0.5f, 1.0f), VUI_FONT_SIZE_SMALL, fglayer);
+            vui_label_create(vui, sw / 8, sh * 13 / 16, sw * 3 / 4, sh, lang(VPI_LANG_REG_DOM), vui_color_create(0.33f, 0.33f, 0.33f, 1.0f), VUI_FONT_SIZE_TINY, fglayer);
             warn_reg_dom = 1;
         }
     }
