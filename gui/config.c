@@ -191,6 +191,7 @@ void vpi_config_init()
     vpi_config.cursor_in_fullscreen = 0;
     vpi_config.autoconnect = -1;
     vpi_config.screen_brightness = 0.5f;
+    vpi_config.vsync = 1;
 
     // Load from file
     char config_fn[1024];
