@@ -1,4 +1,5 @@
 #include "ui_sdl.h"
+#include "ui_sdl_input.h"
 
 #include <stdatomic.h>
 #include <math.h>
@@ -111,8 +112,7 @@ typedef struct {
     SDL_AudioDeviceID audio;
     SDL_AudioDeviceID mic;
     SDL_AudioStream *mic_resampler;
-    SDL_GameController *controller;
-    SDL_GameController *controller_gyros;
+    vui_sdl_input_t input;
     SDL_Texture *game_tex;
 #ifdef ANDROID
     SDL_Texture *android_video_tex;
@@ -276,68 +276,16 @@ void init_gamepad(vui_context_t *ctx)
     ctx->default_key_map[SDL_SCANCODE_VOLUMEDOWN] = VPI_ACTION_VOLUME_DOWN;
 }
 
-void find_valid_controller(vui_sdl_context_t *sdl_ctx)
+static void vui_sdl_motion_handler(SDL_SensorType type, const float data[3])
 {
-    // HACK: This is just for the Steam Deck. The Steam Deck provides a "virtual gamepad"
-    //       that it expects games to use, however the "virtual gamepad" doesn't provide
-    //       direct access to the Steam Deck's gyroscopes. We can bypass it, but then
-    //       Steam Deck users lose usability features like remapping (and Vanilla will
-    //       continue to receive inputs in the background, which are usually cut off on
-    //       the virtual gamepad). To try to get the best of both worlds, we use a hybrid
-    //       approach where we use the virtual gamepad for everything EXCEPT the gyros,
-    //       and then use the direct hardware access JUST for the gyros.
-    int controller = -1;
-    int steam_virtual_gamepad_index = -1;
-
-	vpilog("Looking for game controllers...\n");
-	for (int i = 0; i < SDL_NumJoysticks(); i++) {
-        SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(i);
-        char guid_str[64];
-        SDL_JoystickGetGUIDString(guid, guid_str, sizeof(guid_str));
-
-        // Ignore left and right joycon devices
-        if (!strcmp(guid_str, "0600c2f47e0500000620000000000000") || !strcmp(guid_str, "060091737e0500000720000000000000")) {
-            continue;
-        }
-
-        const char *ctrl_name = SDL_GameControllerNameForIndex(i);
-		vpilog("  Found %i: %s\n", i, ctrl_name);
-        if (ctrl_name != NULL && !strcmp(ctrl_name, "Steam Virtual Gamepad")) {
-            steam_virtual_gamepad_index = i;
-        } else if (controller == -1) {
-            controller = i;
-        }
-	}
-
-    SDL_GameController *steam_virtual_gamepad = NULL;
-    SDL_GameController *c = NULL;
-    if (steam_virtual_gamepad_index != -1) {
-        // Prefer the Steam Virtual Gamepad when present for everything EXCEPT gyros
-        steam_virtual_gamepad = SDL_GameControllerOpen(steam_virtual_gamepad_index);
-        vpilog("Using Steam Virtual Gamepad\n");
-    }
-
-    if (controller != -1) {
-        // Open regular controller
-        c = SDL_GameControllerOpen(controller);
-        if (c) {
-            // Enable gyro/accelerometer
-            const char *ctrl_name = SDL_GameControllerName(c);
-            SDL_GameControllerSetSensorEnabled(c, SDL_SENSOR_ACCEL, 1);
-            SDL_GameControllerSetSensorEnabled(c, SDL_SENSOR_GYRO, 1);
-            if (steam_virtual_gamepad) {
-                vpilog("  with \"%s\" for accelerometer/gyroscope\n", ctrl_name);
-            } else {
-                vpilog("Using game controller \"%s\"\n", ctrl_name);
-            }
-        }
-    }
-
-    if (steam_virtual_gamepad) {
-        sdl_ctx->controller = steam_virtual_gamepad;
-        sdl_ctx->controller_gyros = c;
-    } else {
-        sdl_ctx->controller = c;
+    if (type == SDL_SENSOR_ACCEL) {
+        vanilla_set_button(VANILLA_SENSOR_ACCEL_X, pack_float(data[0]));
+        vanilla_set_button(VANILLA_SENSOR_ACCEL_Y, pack_float(data[1]));
+        vanilla_set_button(VANILLA_SENSOR_ACCEL_Z, pack_float(data[2]));
+    } else if (type == SDL_SENSOR_GYRO) {
+        vanilla_set_button(VANILLA_SENSOR_GYRO_PITCH, pack_float(data[0]));
+        vanilla_set_button(VANILLA_SENSOR_GYRO_YAW, pack_float(data[1]));
+        vanilla_set_button(VANILLA_SENSOR_GYRO_ROLL, pack_float(data[2]));
     }
 }
 
@@ -364,10 +312,10 @@ void vui_sdl_audio_handler(const void *data, size_t size, void *userdata)
 void vui_sdl_vibrate_handler(uint8_t vibrate, void *userdata)
 {
     vui_sdl_context_t *sdl_ctx = (vui_sdl_context_t *) userdata;
-    if (sdl_ctx->controller) {
+    if (sdl_ctx->input.controller) {
         uint16_t amount = vibrate ? 0xFFFF : 0;
 		if (sdl_ctx->last_vibration_state != amount) {
-			SDL_GameControllerRumble(sdl_ctx->controller, amount, amount, 0);
+			SDL_GameControllerRumble(sdl_ctx->input.controller, amount, amount, 0);
 			sdl_ctx->last_vibration_state = amount;
 		}
     }
@@ -575,6 +523,7 @@ int vui_sdl_event_thread(void *data)
     // while (!vui->quit) {
         // while (SDL_WaitEventTimeout(&ev, 100)) {
         while (SDL_PollEvent(&ev)) {
+            vui_sdl_input_handle_event(&sdl_ctx->input, &ev);
             switch (ev.type) {
             case SDL_QUIT:
                 vanilla_stop();
@@ -647,30 +596,9 @@ int vui_sdl_event_thread(void *data)
                 }
                 break;
             }
-            case SDL_CONTROLLERDEVICEADDED:
-                // Attempt to find controller if one doesn't exist already
-                if (!sdl_ctx->controller) {
-                    find_valid_controller(sdl_ctx);
-                }
-                break;
-            case SDL_CONTROLLERDEVICEREMOVED:
-                // Handle current controller being removed
-                if ((sdl_ctx->controller && ev.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller)))
-                    || (sdl_ctx->controller_gyros && ev.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller_gyros)))) {
-                    if (sdl_ctx->controller) {
-                        SDL_GameControllerClose(sdl_ctx->controller);
-                        sdl_ctx->controller = NULL;
-                    }
-                    if (sdl_ctx->controller_gyros) {
-                        SDL_GameControllerClose(sdl_ctx->controller_gyros);
-                        sdl_ctx->controller_gyros = NULL;
-                    }
-                    find_valid_controller(sdl_ctx);
-                }
-                break;
             case SDL_CONTROLLERBUTTONDOWN:
             case SDL_CONTROLLERBUTTONUP:
-            if (sdl_ctx->controller && ev.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller))) {
+                if (sdl_ctx->input.controller && ev.cbutton.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->input.controller))) {
                     int btn_idx = ev.cbutton.button;
                     int vanilla_btn;
 
@@ -708,7 +636,7 @@ int vui_sdl_event_thread(void *data)
                 }
                 break;
             case SDL_CONTROLLERAXISMOTION:
-                if (sdl_ctx->controller && ev.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->controller))) {
+                if (sdl_ctx->input.controller && ev.caxis.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(sdl_ctx->input.controller))) {
                     int axis_idx = ev.caxis.axis;
                     int vanilla_axis;
 
@@ -742,17 +670,6 @@ int vui_sdl_event_thread(void *data)
                             }
                         }
                     }
-                }
-                break;
-            case SDL_CONTROLLERSENSORUPDATE:
-                if (ev.csensor.sensor == SDL_SENSOR_ACCEL) {
-                    vanilla_set_button(VANILLA_SENSOR_ACCEL_X, pack_float(ev.csensor.data[0]));
-                    vanilla_set_button(VANILLA_SENSOR_ACCEL_Y, pack_float(ev.csensor.data[1]));
-                    vanilla_set_button(VANILLA_SENSOR_ACCEL_Z, pack_float(ev.csensor.data[2]));
-                } else if (ev.csensor.sensor == SDL_SENSOR_GYRO) {
-                    vanilla_set_button(VANILLA_SENSOR_GYRO_PITCH, pack_float(ev.csensor.data[0]));
-                    vanilla_set_button(VANILLA_SENSOR_GYRO_YAW, pack_float(ev.csensor.data[1]));
-                    vanilla_set_button(VANILLA_SENSOR_GYRO_ROLL, pack_float(ev.csensor.data[2]));
                 }
                 break;
             case SDL_KEYDOWN:
@@ -890,6 +807,11 @@ int vui_init_sdl(vui_context_t *ctx, int fullscreen)
 
     // Enable linear filtering
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
+    // Provide motion data through SDL_Sensor instead of exposing it as a joystick
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+#endif
 
     // Initialize SDL
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) < 0) {
@@ -1078,9 +1000,11 @@ int vui_init_sdl(vui_context_t *ctx, int fullscreen)
     memset(sdl_ctx->image_cache, 0, sizeof(sdl_ctx->image_cache));
     memset(sdl_ctx->textedit_cache, 0, sizeof(sdl_ctx->textedit_cache));
 
-    sdl_ctx->controller = NULL;
-    sdl_ctx->controller_gyros = NULL;
-    find_valid_controller(sdl_ctx);
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
+    vui_sdl_input_init(&sdl_ctx->input, SDL_TRUE, vui_sdl_motion_handler);
+#else
+    vui_sdl_input_init(&sdl_ctx->input, SDL_FALSE, vui_sdl_motion_handler);
+#endif
 
 #ifdef VANILLA_NX_IMU
     vpi_nx_imu_init();
@@ -1120,9 +1044,7 @@ void vui_close_sdl(vui_context_t *ctx)
     vpi_nx_imu_quit();
 #endif
 
-    if (sdl_ctx->controller) {
-        SDL_GameControllerClose(sdl_ctx->controller);
-    }
+    vui_sdl_input_close(&sdl_ctx->input);
 
 	if (sdl_ctx->audio) {
 		SDL_CloseAudioDevice(sdl_ctx->audio);

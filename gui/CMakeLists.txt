@@ -430,6 +430,7 @@ list(APPEND VANILLA_GUI_SRC
     ui/ui.c
     ui/ui_anim.c
     ui/ui_sdl.c
+    ui/ui_sdl_input.c
     ui/ui_util.c
     ui/ui_util.h
     ui/ui_keyboard.c
