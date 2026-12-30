@@ -271,17 +271,40 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 
 				// Escape codes
 				int byte = 2;
+				int zero_count = (from[1] == 0) ? (from[0] == 0 ? 2 : 1) : 0;
 				while (1) {
 					uint8_t *data = video_segments[current_index]->payload;
 					size_t pkt_size = video_segments[current_index]->payload_size;
-					while (byte < pkt_size) {
-						if (data[byte] <= 3 && *(nals_current - 2) == 0 && *(nals_current - 1) == 0) {
-							*nals_current = 3;
-							nals_current++;
+					while (byte < (int)pkt_size) {
+						if (zero_count == 2) {
+							uint8_t b = data[byte++];
+							if (b <= 3) {
+								*nals_current++ = 3;
+								*nals_current++ = b;
+								zero_count = (b == 0) ? 1 : 0;
+							} else {
+								*nals_current++ = b;
+								zero_count = 0;
+							}
+							continue;
 						}
-						*nals_current = data[byte];
-						nals_current++;
-						byte++;
+						size_t rem = pkt_size - (size_t)byte;
+						const uint8_t *z = memchr(data + byte, 0, rem);
+						if (!z) {
+							memcpy(nals_current, data + byte, rem);
+							nals_current += rem;
+							zero_count = 0;
+							break;
+						}
+						size_t run = (size_t)(z - (data + byte));
+						if (run > 0) {
+							memcpy(nals_current, data + byte, run);
+							nals_current += run;
+							zero_count = 0;
+						}
+						*nals_current++ = 0;
+						zero_count++;
+						byte += (int)run + 1;
 					}
 
 					if (current_index == video_packet_seq_end) {
