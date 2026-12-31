@@ -31,6 +31,9 @@ jobs:
           - os: windows
             arch: x86_64
             artifact: vanilla-windows-x86_64.zip
+          - os: windows
+            arch: i686
+            artifact: vanilla-windows-i686.zip
           - os: android
             arch: universal
             artifact: vanilla-android-universal.apk
