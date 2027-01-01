@@ -1,11 +1,13 @@
 #!/bin/sh
 
+[ "$#" -eq 1 ] || exit 2
+
 case "$1" in
-    up)
-        exec amixer -q sset 'x Speaker' 5%+ unmute
+    0)
+        exec amixer -q sset 'x Speaker' 0% mute
         ;;
-    down)
-        exec amixer -q sset 'x Speaker' 5%-
+    [1-9]|[1-9][0-9]|100)
+        exec amixer -q sset 'x Speaker' "$1%" unmute
         ;;
     *)
         exit 2

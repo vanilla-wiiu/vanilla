@@ -96,8 +96,7 @@ static const char *lang_str[] = {
     "Vanilla connected to the Wii U but received no data after 5 seconds. This most likely means your computer has a firewall blocking incoming UDP packets. "
         "Configure your firewall to allow incoming data on the following UDP ports:\n\n50110 50120 50121 50122 50123",
     "Selected Wi-Fi device is no longer present on this system. Please choose another one in Vanilla's settings.",
-    "Volume: Down",
-    "Volume: Up",
+    "Volume: %i%%",
     "Your Wi-Fi is set to a non-US regulatory domain. If you have a US region Wii U, it may be broadcasting on a channel that your Wi-Fi interface isn't configured to search. If you have issues connecting, try switching your Wi-Fi regulatory domain to \"US\".",
 };
 

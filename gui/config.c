@@ -99,6 +99,9 @@ void vpi_config_save()
     sprintf(buf, "%f", vpi_config.screen_brightness);
     xmlTextWriterWriteElement(writer, BAD_CAST "brightness", BAD_CAST buf);
 
+    sprintf(buf, "%i", vpi_config.volume);
+    xmlTextWriterWriteElement(writer, BAD_CAST "volume", BAD_CAST buf);
+
     xmlTextWriterStartElement(writer, BAD_CAST "controls");
     if (vpi_config.keymap) {
         xmlTextWriterStartElement(writer, BAD_CAST "keys");
@@ -191,6 +194,7 @@ void vpi_config_init()
     vpi_config.cursor_in_fullscreen = 0;
     vpi_config.autoconnect = -1;
     vpi_config.screen_brightness = 0.5f;
+    vpi_config.volume = 50;
     vpi_config.vsync = 1;
 
     // Load from file
@@ -262,6 +266,8 @@ void vpi_config_init()
                         vpi_config.vsync = atoi((const char *) child->children->content);
                     } else if (!strcmp((const char *) child->name, "brightness")) {
                         vpi_config.screen_brightness = atof((const char *) child->children->content);
+                    } else if (!strcmp((const char *) child->name, "volume")) {
+                        vpi_config.volume = atoi((const char *) child->children->content);
                     } else if (!strcmp((const char *) child->name, "controls")) {
                         xmlNodePtr section = child->children;
                         while(section){

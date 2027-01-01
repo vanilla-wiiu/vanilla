@@ -14,18 +14,64 @@
 #include "menu_hud.h"
 #include "menu_main.h"
 #include "platform.h"
+#include "ui/ui_util.h"
 
 #if defined(__linux__) && !defined(ANDROID) && !defined(__ANDROID__)
 #include <pthread.h>
 #include <string.h>
 
-// Calling system() is synchronous and causes a noticeable pause during
-// gameplay. This allows us to thunk from a separate detached thread so it
-// doesn't interrupt the main thread.
-static void *run_volume_helper(void *command)
+#define VOLUME_HELPER "/usr/libexec/vanilla-volume"
+
+static pthread_mutex_t volume_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int pending_volume = -1;
+
+static void *run_volume_helper(void *unused)
 {
-    (void) system((const char *) command);
+    pthread_mutex_lock(&volume_mutex);
+
+    int volume;
+    do {
+        volume = pending_volume;
+        pthread_mutex_unlock(&volume_mutex);
+
+        char command[sizeof(VOLUME_HELPER " 100")];
+        snprintf(command, sizeof(command), VOLUME_HELPER " %d", volume);
+        system(command);
+
+        pthread_mutex_lock(&volume_mutex);
+    } while (volume != pending_volume);
+
+    pending_volume = -1;
+
+    pthread_mutex_unlock(&volume_mutex);
+
     return NULL;
+}
+
+static int set_volume(int volume)
+{
+    if (access(VOLUME_HELPER, X_OK) != 0) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&volume_mutex);
+
+    if (pending_volume == -1) {
+        pthread_t thread;
+        int error = pthread_create(&thread, NULL, run_volume_helper, NULL);
+        if (error != 0) {
+            pthread_mutex_unlock(&volume_mutex);
+            vpilog("Failed to start volume helper thread: %s\n", strerror(error));
+            return 0;
+        }
+        pthread_detach(thread);
+    }
+
+    pending_volume = volume;
+
+    pthread_mutex_unlock(&volume_mutex);
+
+    return 1;
 }
 #endif
 
@@ -38,6 +84,10 @@ void vpi_menu_init(vui_context_t *vui)
 {
 	// Set microphone callback
 	vui_mic_callback_set(vui, vpi_mic_callback, 0);
+
+#if defined(__linux__) && !defined(ANDROID) && !defined(__ANDROID__)
+    set_volume(vpi_config.volume);
+#endif
 
     if (vpi_config.autoconnect != -1) {
         vpi_menu_game(vui, (void *)(intptr_t) vpi_config.autoconnect);
@@ -87,23 +137,16 @@ void vpi_menu_action(vui_context_t *vui, vpi_extra_action_t action)
     case VPI_ACTION_VOLUME_DOWN:
     {
 #if defined(__linux__) && !defined(ANDROID) && !defined(__ANDROID__)
-        // On some platforms (specifically our Buildroot platforms like the
-        // Raspberry Pi and Nintendo Switch), there's no built-in handler for
-        // the volume keys. So here we handle them ourselves.
-        const char *helper = "/usr/libexec/vanilla-volume";
-        if (access(helper, X_OK) == 0) {
-            const char *command = action == VPI_ACTION_VOLUME_UP
-                ? "/usr/libexec/vanilla-volume up"
-                : "/usr/libexec/vanilla-volume down";
-            pthread_t thread;
-            int error = pthread_create(&thread, NULL, run_volume_helper, (void *) command);
-            if (error == 0) {
-                vpi_show_toast(lang(action == VPI_ACTION_VOLUME_UP ? VPI_LANG_VOLUME_UP : VPI_LANG_VOLUME_DOWN));
-                error = pthread_detach(thread);
-            }
-            if (error != 0) {
-                vpilog("Failed to start volume helper thread: %s\n", strerror(error));
-            }
+        const int step = 5;
+        int delta = action == VPI_ACTION_VOLUME_UP ? step : -step;
+        int volume = CLAMP(vpi_config.volume + delta, 0, 100);
+        if (set_volume(volume)) {
+            vpi_config.volume = volume;
+            vpi_config_save();
+
+            char buf[100];
+            sprintf(buf, lang(VPI_LANG_VOLUME), volume);
+            vpi_show_toast(buf);
         }
 #endif
         break;
