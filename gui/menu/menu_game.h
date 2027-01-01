@@ -42,7 +42,6 @@ void vpi_game_shutdown();
 void vpi_get_toast(int *number, char *output, size_t output_size, struct timeval *expiry_time);
 void vpi_show_toast(const char *message);
 
-void vpi_decode_screenshot(const char *filename);
 int vpi_decode_is_recording();
 int vpi_decode_record(const char *filename);
 void vpi_decode_record_stop();

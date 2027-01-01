@@ -52,7 +52,9 @@ void vpi_menu_action(vui_context_t *vui, vpi_extra_action_t action)
     switch (action) {
     case VPI_ACTION_SCREENSHOT:
     {
-        vpi_take_screenshot();
+        if (vui_game_mode_get(vui)) {
+            vpi_take_screenshot();
+        }
         break;
     }
     case VPI_ACTION_TOGGLE_RECORDING:

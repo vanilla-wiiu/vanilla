@@ -58,7 +58,13 @@ static AVFormatContext *recording_fmt_ctx = 0;
 static AVStream *recording_vstr;
 static AVStream *recording_astr;
 static struct timeval recording_start;
-static char screenshot_buf[4096] = {0};
+
+enum screenshot_state {
+    SCREENSHOT_IDLE,
+    SCREENSHOT_REQUESTED,
+    SCREENSHOT_WAITING_FOR_IDR,
+};
+static _Atomic int screenshot_state = SCREENSHOT_IDLE;
 
 static const int VIDEO_STREAM_INDEX = 0;
 static const int AUDIO_STREAM_INDEX = 1;
@@ -629,13 +635,20 @@ int64_t get_recording_timestamp(AVRational timebase)
     return av_rescale_q(us, (AVRational) {1, 1000000}, timebase);
 }
 
-int dump_frame_to_file(const AVFrame *frame, const char *filename)
+static int dump_frame_to_file(const AVFrame *frame, const char *filename)
 {
 	AVFormatContext *ofmt;
-	int ret = avformat_alloc_output_context2(&ofmt, 0, 0, filename);
+	int ret = avformat_alloc_output_context2(&ofmt, NULL, "image2", filename);
 	if (ret < 0) {
 		vpilog("Failed to allocate new AVFormatContext for screenshot\n");
 		goto exit;
+	}
+
+    // Set "-update 1" on "image2" so it knows to (over)write a single file
+    // rather than treating it like an image sequence
+	ret = av_opt_set_int(ofmt->priv_data, "update", 1, 0);
+	if (ret < 0) {
+		goto exit_and_free_avformatcontext;
 	}
 
 	enum AVCodecID codec_id = AV_CODEC_ID_PNG;
@@ -669,14 +682,9 @@ int dump_frame_to_file(const AVFrame *frame, const char *filename)
 	ocodec_ctx->pix_fmt = opix_fmt;
 	ocodec_ctx->codec_id = codec_id;
 	ocodec_ctx->time_base = (AVRational){1, 1};
+	s->time_base = ocodec_ctx->time_base;
 
-#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 2, 100)
-	ocodec_ctx->frame_num = 1;
-#else
-	ocodec_ctx->frame_number = 1;
-#endif
-
-	if (ofmt->flags & AVFMT_GLOBALHEADER) {
+	if (ofmt->oformat->flags & AVFMT_GLOBALHEADER) {
 		ocodec_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 	}
 
@@ -705,27 +713,6 @@ int dump_frame_to_file(const AVFrame *frame, const char *filename)
 		goto exit_and_free_avpacket;
 	}
 
-	AVFrame *swframe = 0;
-	if (frame->format != AV_PIX_FMT_YUV420P) {
-		// Assume this frame is hardware accelerated and we need to download it
-		// to CPU memory
-		swframe = av_frame_alloc();
-		if (!swframe) {
-			vpilog("Failed to allocate CPU frame for screenshot\n");
-			ret = AVERROR(EINVAL);
-			goto exit_and_free_avpacket;
-		}
-
-		if (av_hwframe_transfer_data(swframe, frame, 0) < 0) {
-			vpilog("Failed to transfer data from hardware for screenshot\n");
-			ret = AVERROR(EINVAL);
-			goto exit_and_free_swframe;
-		}
-
-		// Use this CPU frame instead from now on
-		frame = swframe;
-	}
-
 	struct SwsContext *osws_ctx = sws_getContext(
 		frame->width, frame->height, frame->format,
 		frame->width, frame->height, opix_fmt,
@@ -746,6 +733,7 @@ int dump_frame_to_file(const AVFrame *frame, const char *filename)
 	oframe->width = frame->width;
 	oframe->height = frame->height;
 	oframe->format = opix_fmt;
+	oframe->pts = 0;
 
 	ret = av_frame_get_buffer(oframe, 0);
 	if (ret < 0) {
@@ -771,6 +759,7 @@ int dump_frame_to_file(const AVFrame *frame, const char *filename)
 		goto exit_and_free_frame;
 	}
 
+	av_packet_rescale_ts(opkt, ocodec_ctx->time_base, s->time_base);
 	ret = av_write_frame(ofmt, opkt);
 	if (ret < 0) {
 		vpilog("Failed to write frame for screenshot\n");
@@ -789,11 +778,6 @@ exit_and_free_frame:
 exit_and_free_swscontext:
 	sws_freeContext(osws_ctx);
 
-exit_and_free_swframe:
-	if (swframe) {
-		av_frame_free(&swframe);
-	}
-
 exit_and_free_avpacket:
 	av_packet_free(&opkt);
 
@@ -804,19 +788,103 @@ exit_and_free_avformatcontext:
 	avformat_free_context(ofmt);
 
 exit:
-	if (ret >= 0) {
-		vpilog("Saved screenshot to \"%s\"\n", filename);
+	return ret;
+}
 
-		char buf[VPI_TOAST_MAX_LEN];
-		snprintf(buf, sizeof(buf), lang(VPI_LANG_SCREENSHOT_SUCCESS), filename);
-		vpi_show_toast(buf);
-	} else {
-        char buf[VPI_TOAST_MAX_LEN];
-		snprintf(buf, sizeof(buf), lang(VPI_LANG_SCREENSHOT_ERROR), ret);
-		vpi_show_toast(buf);
+static int video_is_idr(const uint8_t *data, size_t size)
+{
+    // Determine if this is an IDR (i.e. complete) frame
+    for (size_t i = 3; i < size; i++) {
+        if (data[i - 3] == 0 && data[i - 2] == 0 && data[i - 1] == 1) {
+            int type = data[i] & 0x1f;
+            if (type >= 1 && type <= 5) {
+                return type == 5;
+            }
+        }
+    }
+    return 0;
+}
+
+static int transcode_screenshot(const uint8_t *data, size_t size, const char *filename)
+{
+    const AVCodec *codec = avcodec_find_decoder_by_name("h264");
+    if (!codec) {
+        return AVERROR_DECODER_NOT_FOUND;
     }
 
-	return ret;
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    int ret = AVERROR(ENOMEM);
+    if (!ctx || !pkt || !frame) {
+        goto exit;
+    }
+
+    // Don't need anything fancy, we are literally transcoding a single frame
+    ctx->thread_count = 1;
+    ctx->err_recognition = AV_EF_EXPLODE;
+    ret = avcodec_open2(ctx, codec, NULL);
+    if (ret < 0) {
+        goto exit;
+    }
+
+    ret = av_new_packet(pkt, size);
+    if (ret < 0) {
+        goto exit;
+    }
+    memcpy(pkt->data, data, size);
+
+    ret = avcodec_send_packet(ctx, pkt);
+    if (ret < 0) {
+        goto exit;
+    }
+
+    ret = avcodec_receive_frame(ctx, frame);
+    if (ret == AVERROR(EAGAIN)) {
+        ret = avcodec_send_packet(ctx, NULL);
+        if (ret >= 0) {
+            ret = avcodec_receive_frame(ctx, frame);
+        }
+    }
+    if (ret >= 0) {
+        ret = dump_frame_to_file(frame, filename);
+    }
+
+exit:
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&ctx);
+    return ret;
+}
+
+static void capture_pending_screenshot(const uint8_t *data, size_t size)
+{
+    if (screenshot_state == SCREENSHOT_IDLE) {
+        return;
+    }
+
+    if (!video_is_idr(data, size)) {
+        int expected = SCREENSHOT_REQUESTED;
+        if (atomic_compare_exchange_strong(&screenshot_state, &expected, SCREENSHOT_WAITING_FOR_IDR)) {
+            vanilla_request_idr();
+        }
+        return;
+    }
+
+    screenshot_state = SCREENSHOT_IDLE;
+    char filename[4096];
+    get_valid_filename("Screenshot-%04i.png", filename, sizeof(filename), vpi_config.recording_dir);
+
+    char toast[VPI_TOAST_MAX_LEN];
+    int ret = transcode_screenshot(data, size, filename);
+    if (ret >= 0) {
+        vpilog("Saved screenshot to \"%s\"\n", filename);
+        snprintf(toast, sizeof(toast), lang(VPI_LANG_SCREENSHOT_SUCCESS), filename);
+    } else {
+        vpilog("Failed to save screenshot: %s (%i)\n", av_err2str(ret), ret);
+        snprintf(toast, sizeof(toast), lang(VPI_LANG_SCREENSHOT_ERROR), ret);
+    }
+    vpi_show_toast(toast);
 }
 
 void vpi_game_shutdown()
@@ -834,12 +902,6 @@ static void vpi_publish_decoded_frame(vpi_decode_state_t *s)
     av_frame_unref(vpi_present_frame);
     av_frame_move_ref(vpi_present_frame, s->frame);
     vpi_present_frame_sequence++;
-
-    // If user has requested a screenshot, dump the screenshot to a file
-    if (screenshot_buf[0] != 0) {
-        dump_frame_to_file(vpi_present_frame, screenshot_buf);
-        screenshot_buf[0] = 0;
-    }
 
     // Alert display that frame is ready
     pthread_cond_broadcast(&vpi_present_frame_cond);
@@ -1134,6 +1196,7 @@ void *vpi_event_loop(void *arg)
                     vanilla_request_idr();
                 }
             }
+            capture_pending_screenshot(event.data, event.size);
             break;
         case VANILLA_EVENT_AUDIO:
             vui_audio_push(vui, event.data, event.size);
@@ -1158,6 +1221,8 @@ void *vpi_event_loop(void *arg)
                 waiting_for_first_packet = 1;
                 gettimeofday(&connected_time, 0);
                 backend_err = VANILLA_SUCCESS;
+            } else if (backend_err == VANILLA_ERR_DISCONNECTED) {
+                screenshot_state = SCREENSHOT_IDLE;
             } else if (backend_err == VANILLA_ERR_REG_DOMAIN) {
                 pending_warn_reg_dom = 1;
                 update_queued_error = 0;
@@ -1190,6 +1255,8 @@ void *vpi_event_loop(void *arg)
 
 		vanilla_free_event(&event);
     }
+
+    screenshot_state = SCREENSHOT_IDLE;
 
     if (vpi_decode_alloc) {
         vpi_decode_stop(&s);
@@ -1251,6 +1318,7 @@ void vpi_menu_game_start(vui_context_t *vui, void *v)
 {
     int console = (intptr_t) v;
 
+    screenshot_state = SCREENSHOT_IDLE;
     vui_reset(vui);
 
     vui_enable_background(vui, 0);
@@ -1439,12 +1507,6 @@ void vpi_decode_record_stop()
     }
 }
 
-void vpi_decode_screenshot(const char *filename)
-{
-	// Grab copy of filename
-	vui_strncpy(screenshot_buf, filename, sizeof(screenshot_buf));
-}
-
 void get_valid_filename(const char *fmt, char *abs_buf, size_t size_abs_buf, const char *preferred_dir)
 {
     char buf[100];
@@ -1470,7 +1532,5 @@ void vpi_toggle_recording()
 
 void vpi_take_screenshot()
 {
-    char ss_fn[4096];
-    get_valid_filename("Screenshot-%04i.png", ss_fn, sizeof(ss_fn), vpi_config.recording_dir);
-    vpi_decode_screenshot(ss_fn);
+    screenshot_state = SCREENSHOT_REQUESTED;
 }
