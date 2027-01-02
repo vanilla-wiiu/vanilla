@@ -21,6 +21,10 @@ export SDL_GAMECONTROLLERCONFIG_FILE=/usr/share/vanilla/gamecontrollerdb.txt
 # export VANILLA_NX_IMU_SOURCE=rail
 # export VANILLA_NX_IMU_SOURCE=iio
 
+# Monitor headphone connection
+/usr/libexec/vanilla-headphones > /.local/share/Vanilla/headphones.log 2>&1 &
+HEADPHONES_PID=$!
+
 # Dump kernel messages for improved debugging with users
 cat /dev/kmsg > /.local/share/Vanilla/dmesg.log 2>&1 &
 DMESG_PID=$!
@@ -79,6 +83,10 @@ fi
 # Run Vanilla in foreground
 /usr/bin/vanilla > /.local/share/Vanilla/vanilla.log 2>&1
 APP_RC=$?
+
+# Stop monitoring headphone jack
+kill "$HEADPHONES_PID" 2>/dev/null
+wait "$HEADPHONES_PID" 2>/dev/null
 
 # Clean up keyboard
 kill "$KEYBOARD_PID" 2>/dev/null

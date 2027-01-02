@@ -4,12 +4,23 @@
 
 case "$1" in
     0)
-        exec amixer -q sset 'x Speaker' 0% mute
+        channels=off
         ;;
     [1-9]|[1-9][0-9]|100)
-        exec amixer -q sset 'x Speaker' "$1%" unmute
+        channels=on
         ;;
     *)
         exit 2
         ;;
 esac
+
+if [ -d /proc/asound/tegrasndt210ref ]; then
+    exec amixer -q -s <<EOF
+sset 'x Speaker' $1%
+cset "name='x Speaker Channel Switch'" $channels
+cset "name='x HP Playback Volume'" $((31 * $1 / 100))
+cset "name='x HP Channel Switch'" $channels
+EOF
+fi
+
+exec amixer -q sset 'x Speaker' "$1%" "$channels"

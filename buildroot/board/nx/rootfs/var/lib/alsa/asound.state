@@ -7719,8 +7719,8 @@ state.tegrasndt210ref {
 	control.588 {
 		iface MIXER
 		name 'x HP Channel Switch'
-		value.0 false
-		value.1 false
+		value.0 true
+		value.1 true
 		comment {
 			access 'read write'
 			type BOOLEAN
@@ -7730,8 +7730,8 @@ state.tegrasndt210ref {
 	control.589 {
 		iface MIXER
 		name 'x HP Playback Volume'
-		value.0 0
-		value.1 0
+		value.0 31
+		value.1 31
 		comment {
 			access 'read write'
 			type INTEGER
@@ -7739,8 +7739,8 @@ state.tegrasndt210ref {
 			range '0 - 39'
 			dbmin -4650
 			dbmax 1200
-			dbvalue.0 -4650
-			dbvalue.1 -4650
+			dbvalue.0 0
+			dbvalue.1 0
 		}
 	}
 	control.590 {
@@ -27119,7 +27119,7 @@ state.tegrasndt210ref {
 	control.893 {
 		iface MIXER
 		name 'x HP L Playback Switch'
-		value false
+		value true
 		comment {
 			access 'read write'
 			type BOOLEAN
@@ -27129,7 +27129,7 @@ state.tegrasndt210ref {
 	control.894 {
 		iface MIXER
 		name 'x HP R Playback Switch'
-		value false
+		value true
 		comment {
 			access 'read write'
 			type BOOLEAN
@@ -27209,7 +27209,7 @@ state.tegrasndt210ref {
 	control.902 {
 		iface MIXER
 		name 'x OUT MIXL DAC L1 Switch'
-		value false
+		value true
 		comment {
 			access 'read write'
 			type BOOLEAN
@@ -27259,7 +27259,7 @@ state.tegrasndt210ref {
 	control.907 {
 		iface MIXER
 		name 'x OUT MIXR DAC R1 Switch'
-		value false
+		value true
 		comment {
 			access 'read write'
 			type BOOLEAN
@@ -27279,7 +27279,7 @@ state.tegrasndt210ref {
 	control.909 {
 		iface MIXER
 		name 'x HPO MIX HPVOL Switch'
-		value false
+		value true
 		comment {
 			access 'read write'
 			type BOOLEAN

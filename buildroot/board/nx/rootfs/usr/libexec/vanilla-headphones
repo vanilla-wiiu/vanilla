@@ -1,0 +1,37 @@
+#!/bin/sh
+
+headphone_device=
+for input in /sys/class/input/event*; do
+    if IFS= read -r name 2>/dev/null < "$input/device/name" &&
+        [ "$name" = 'tegra-snd-t210ref-mobile-rt565x Headphone Jack' ]; then
+        headphone_device=/dev/input/${input##*/}
+        break
+    fi
+done
+
+if [ -z "$headphone_device" ]; then
+    echo 'Failed to find headphone device' >&2
+    exit 1
+fi
+
+events=$(mktemp -d /run/vanilla-headphones.XXXXXX) || exit 1
+trap 'rm -f "$events/input"; rmdir "$events"' EXIT
+mkfifo "$events/input" || exit 1
+evtest "$headphone_device" > "$events/input" &
+evtest_pid=$!
+trap 'kill "$evtest_pid" 2>/dev/null; wait "$evtest_pid" 2>/dev/null; exit 0' HUP INT TERM
+
+while IFS= read -r event; do
+    case "$event" in
+        *'(SW_HEADPHONE_INSERT) state 1'|*'(SW_HEADPHONE_INSERT), value 1') speakers=off ;;
+        *'(SW_HEADPHONE_INSERT) state 0'|*'(SW_HEADPHONE_INSERT), value 0') speakers=on ;;
+        *) continue ;;
+    esac
+
+    amixer -D hw:tegrasndt210ref -q -s <<EOF
+cset "name='x Speaker L Playback Switch'" $speakers
+cset "name='x Speaker R Playback Switch'" $speakers
+EOF
+done < "$events/input"
+
+wait "$evtest_pid"
